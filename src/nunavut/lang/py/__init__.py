@@ -352,7 +352,7 @@ def filter_pickle(x: Any) -> str:
     """
     Serializes the given object using pickle and then compresses it using gzip and then encodes it using base85.
     """
-    pck = base64.b85encode(gzip.compress(pickle.dumps(x, protocol=4))).decode().strip()  # type: str
+    pck = base64.b85encode(gzip.compress(pickle.dumps(x, protocol=4), mtime=0)).decode().strip()  # type: str
     segment_gen = map("".join, itertools.zip_longest(*([iter(pck)] * 100), fillvalue=""))
     return "\n".join(repr(x) for x in segment_gen)
 
