@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Type, Union
 
 from ._namespace import Generatable, Namespace
-from ._namespace_manifest import merge_namespace_files
+from ._namespace_manifest import prepare_output_paths
 from ._utilities import ResourceType, YesNoDefault
 from .lang import LanguageContext, LanguageContextBuilder
 from .lang._language import Language
@@ -637,7 +637,11 @@ def generate_all_from_namespace_with_generators(
     :return: A dataclass containing explicit inputs, discovered inputs, and determined outputs.
     :raises pydsdl.Error: Exceptions thrown from the pydsdl frontend. For example, parsing malformed DSDL will
         raise this exception.
-    :raises NamespaceConflictError: If a namespace file can't be merged (see below). Nothing is written.
+    :raises NamespaceConflictError: If output paths collide or a namespace file can't be merged. Nothing is written.
+
+    **Output paths.** For every target language, generation is refused if two type or namespace files would have
+    the same path or two namespaces would share a directory. Paths are compared ignoring case on all filesystems,
+    even with ``force``.
 
     **Namespace files.** When the target language merges namespace files
     (:attr:`nunavut.lang.Language.merge_namespace_files`, e.g. Python) and namespace files are generated, each
@@ -657,12 +661,9 @@ def generate_all_from_namespace_with_generators(
     The last two are always refused.
     """
 
-    # Merging namespace files is planned, and every conflict found, before anything is written, so a refused run leaves
-    # the output directory untouched. See https://github.com/OpenCyphal/nunavut/issues/403.
-    language = index.get_language_context().get_target_language()
-    generates_types = (code_generator.resource_types & ResourceType.ONLY.value) != ResourceType.ONLY.value
-    if language.merge_namespace_files and code_generator.generate_namespace_types and generates_types:
-        merge_namespace_files(index, force)
+    # Check for collisions and plan namespace merges before writing any files, including support files.
+    if (code_generator.resource_types & ResourceType.ONLY.value) != ResourceType.ONLY.value:
+        prepare_output_paths(index, code_generator.generate_namespace_types, force)
 
     template_files = list(set(support_generator.get_templates()).union(set(code_generator.get_templates())))
     generated_files = list(code_generator.generate_all(dry_run, not no_overwrite))
