@@ -133,11 +133,12 @@ def are_close(model: pydsdl.SerializableType, a: Any, b: Any) -> bool:
             return all(itertools.starmap(functools.partial(are_close, model.element_type), zip(a, b)))
 
         if isinstance(model, pydsdl.FloatType):
-            t = {
+            float_types: dict[int, type[numpy.floating[Any]]] = {
                 16: numpy.float16,
                 32: numpy.float32,
                 64: numpy.float64,
-            }[model.bit_length]
-            return bool(numpy.allclose(t(a), t(b), equal_nan=True))  # type: ignore
+            }
+            t = float_types[model.bit_length]
+            return bool(numpy.allclose(t(a), t(b), equal_nan=True))
 
         return bool(numpy.allclose(a, b))
