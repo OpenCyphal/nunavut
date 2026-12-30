@@ -992,6 +992,61 @@ def test_l1_c_and_cpp_are_order_independent_and_have_no_manifest(
     assert not any(_MANIFEST_BEGIN_TEXT.encode() in data for data in files.values())
 
 
+@pytest.mark.parametrize("language", ["c", "cpp", "html", "py"])
+@pytest.mark.parametrize("force", [False, True])
+def test_type_files_differing_only_in_case_are_refused(gen_paths: typing.Any, language: str, force: bool) -> None:
+    # Keep the inputs in separate trees so that this also runs on case-insensitive filesystems.
+    out = gen_paths.out_dir
+    roots = [gen_paths.dsdl_dir / case / "cc" for case in ("case_a", "case_b")]
+    targets = ["case_a/cc/ns/Foo.1.0.dsdl", "case_b/cc/ns/foo.1.0.dsdl"]
+    with pytest.raises(_conflict_error()) as excinfo:
+        _generate(gen_paths, out, targets, language=language, roots=roots, force=force)
+    assert {kind for _, kind in _conflicts(excinfo, out)} == {"CASE_COLLISION"}
+    assert "cc.ns.Foo.1.0" in str(excinfo.value) and "cc.ns.foo.1.0" in str(excinfo.value)
+    assert snapshot(out) == {}
+
+
+@pytest.mark.parametrize("language", ["c", "cpp", "html"])
+@pytest.mark.parametrize("force", [False, True])
+def test_namespace_directories_differing_only_in_case_are_refused(
+    gen_paths: typing.Any, language: str, force: bool
+) -> None:
+    out = gen_paths.out_dir
+    roots = [gen_paths.dsdl_dir / "case_e" / "CC", gen_paths.dsdl_dir / "case_f" / "cc"]
+    targets = ["case_e/CC/x/Foo.1.0.dsdl", "case_f/cc/y/Bar.1.0.dsdl"]
+    with pytest.raises(_conflict_error()) as excinfo:
+        _generate(gen_paths, out, targets, language=language, roots=roots, force=force)
+    assert {kind for _, kind in _conflicts(excinfo, out)} == {"NAMESPACE_COLLISION"}
+    assert snapshot(out) == {}
+
+
+def test_stropped_namespace_collision_without_namespace_files(gen_paths: typing.Any) -> None:
+    out = gen_paths.out_dir
+    with pytest.raises(_conflict_error()) as excinfo:
+        _generate(gen_paths, out, [_K, "mg/import_/J.1.0.dsdl"], generate_namespace_types=YesNoDefault.NO)
+    assert ("mg/import_", "NAMESPACE_COLLISION") in _conflicts(excinfo, out)
+    assert snapshot(out) == {}
+
+
+@pytest.mark.parametrize("language", ["html", "py"])
+def test_namespace_file_overlapping_a_type_is_refused(gen_paths: typing.Any, language: str) -> None:
+    out = gen_paths.out_dir
+    with pytest.raises(_conflict_error()) as excinfo:
+        _generate(gen_paths, out, [_A10], language=language, namespace_output_stem="a_1_0", force=True)
+    assert {kind for _, kind in _conflicts(excinfo, out)} == {"CASE_COLLISION"}
+    assert snapshot(out) == {}
+
+
+def test_support_only_ignores_colliding_types(gen_paths: typing.Any) -> None:
+    out = gen_paths.out_dir
+    roots = [gen_paths.dsdl_dir / case / "cc" for case in ("case_a", "case_b")]
+    targets = ["case_a/cc/ns/Foo.1.0.dsdl", "case_b/cc/ns/foo.1.0.dsdl"]
+    support_only = ResourceType.ONLY.value | ResourceType.ANY.value
+    _generate(gen_paths, out, targets, language="c", roots=roots, resource_types=support_only)
+    assert (out / "nunavut" / "support" / "serialization.h").is_file()
+    assert not (out / "cc").exists()
+
+
 def test_l2_html_is_not_merged(gen_paths: typing.Any) -> None:
     out = gen_paths.out_dir
     _generate(gen_paths, out, [_X], language="html")

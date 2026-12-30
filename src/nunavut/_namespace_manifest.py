@@ -25,18 +25,16 @@ named::
 The manifest is read without regard to whitespace, line breaks, line endings, or the comment syntax around it, so
 reformatting generated code doesn't change it.
 
-A merge that can't be done by appending is a conflict, and generation is refused before anything is written:
+Output path collisions and merges that cannot be done by appending are refused before anything is written.
 
 * :attr:`NamespaceConflictKind.NO_MANIFEST`: the existing namespace file has no valid manifest: none at all, one cut
   short, or one whose members don't belong to its namespace. ``force`` writes it with this run's members only.
 * :attr:`NamespaceConflictKind.NAMING_CHANGED`: this run would name the recorded members differently than the run
   that wrote them, so the recorded digest doesn't match. ``force`` writes it with this run's members only.
-* :attr:`NamespaceConflictKind.CASE_COLLISION`: two members' files would differ only in letter case. This can't be
-  forced.
-* :attr:`NamespaceConflictKind.NAMESPACE_COLLISION`: two DSDL namespaces would share one namespace file, because their
-  names differ only in letter case (on a case-insensitive filesystem) or strop to the same directory. Detected within
-  a run, by comparing namespace files' paths ignoring case, and across runs, by the namespace the existing file
-  records. This can't be forced.
+* :attr:`NamespaceConflictKind.CASE_COLLISION`: two output files have the same path ignoring case. This can't be forced.
+* :attr:`NamespaceConflictKind.NAMESPACE_COLLISION`: two DSDL namespaces would share an output directory because their
+  names differ only in letter case or strop to the same directory. Detected within a run by comparing output paths
+  ignoring case, and across runs by the namespace the existing file records. This can't be forced.
 
 See https://github.com/OpenCyphal/nunavut/issues/403 for the design.
 """
@@ -193,13 +191,13 @@ def member_name(data_type: Any) -> str:
 
 class NamespaceConflictKind(enum.Enum):
     """
-    Why merging into an existing namespace file was refused.
+    Why generation was refused.
     """
 
     NO_MANIFEST = "the existing file has no valid manifest of its types, so it can't be merged"
     NAMING_CHANGED = "this run would name the existing types differently than the run that wrote them"
-    CASE_COLLISION = "two types' files would differ only in letter case"
-    NAMESPACE_COLLISION = "two namespaces would share this namespace file"
+    CASE_COLLISION = "two output files have the same path ignoring case"
+    NAMESPACE_COLLISION = "two namespaces would share the same output directory"
 
     @property
     def can_be_forced(self) -> bool:
@@ -212,14 +210,14 @@ class NamespaceConflictKind(enum.Enum):
 @dataclass(frozen=True)
 class NamespaceConflict:
     """
-    One namespace file that can't be merged.
+    One conflicting output path.
     """
 
     path: Path
-    """The namespace file."""
+    """The affected file or directory."""
 
     kind: NamespaceConflictKind
-    """Why it can't be merged."""
+    """Why generation was refused."""
 
     detail: str
     """Specifics, e.g. the colliding types."""
@@ -227,13 +225,12 @@ class NamespaceConflict:
 
 class NamespaceConflictError(RuntimeError):
     """
-    Raised, before anything is written, when generating would have to change something an existing namespace file
-    already provides instead of only adding to it.
+    Raised before anything is written if output paths collide or a namespace file can't be merged.
     """
 
     def __init__(self, conflicts: List[NamespaceConflict]):
         self.conflicts = conflicts
-        lines = ["Generation refused: these namespace files can't be merged by only adding to them:"]
+        lines = ["Generation refused:"]
         for conflict in conflicts:
             detail = f" ({conflict.detail})" if conflict.detail else ""
             lines.append(f"  {conflict.path}: {conflict.kind.value}{detail}")
@@ -304,22 +301,21 @@ def namespace_manifest_lines(namespace: Any) -> List[str]:
     ]
 
 
-def merge_namespace_files(index: Any, force: bool) -> None:
+def prepare_output_paths(index: Any, generate_namespace_types: bool, force: bool) -> None:
     """
-    Prepares every namespace under ``index`` for an append-only merge with the namespace file already at its output
-    path, if any. Nothing is written. On success each namespace's recorded members are set, so
-    :meth:`nunavut.Namespace.get_namespace_members` returns the merged set.
-
-    :param index: The index namespace of this generation.
-    :param force: Write namespace files whose conflicts can be forced with this run's members only.
-    :raises NamespaceConflictError: If any namespace file can't be merged (and, with ``force``, if any of those
-        conflicts can't be forced). The error lists every conflict.
+    Check for collisions within this run on every filesystem. For languages that merge namespace files,
+    also check their existing manifests and add the recorded members only if every check passes.
     """
     language = index.get_language_context().get_target_language()
+    merge = generate_namespace_types and language.merge_namespace_files
     conflicts: List[NamespaceConflict] = []
     recorded_by_namespace: List[Tuple[Any, List[NamespaceMemberRef]]] = []
 
-    colliding = _namespaces_sharing_a_file(index)
+    # Namespace directories can collide even when there is no namespace file to generate.
+    colliding = _shared_paths(
+        (path if generate_namespace_types else ns.output_folder, dsdl_namespace_name(ns))
+        for ns, path in index.get_all_namespaces()
+    )
     for output_path, names in colliding.items():
         detail = "namespaces " + " and ".join(names)
         conflicts.append(NamespaceConflict(output_path, NamespaceConflictKind.NAMESPACE_COLLISION, detail))
@@ -328,14 +324,24 @@ def merge_namespace_files(index: Any, force: bool) -> None:
     for namespace, output_path in index.get_all_namespaces():
         if dsdl_namespace_name(namespace) in colliding_names:
             continue
-        run_members = {member_name(t): t for t, _ in namespace.get_nested_types()}
-        conflict, recorded = _check_existing_namespace_file(namespace, output_path, run_members.keys())
-        if conflict is not None:
-            conflicts.append(conflict)
-        collision = _case_collision(list(run_members.values()) + recorded, language)
-        if collision:
-            conflicts.append(NamespaceConflict(output_path, NamespaceConflictKind.CASE_COLLISION, collision))
-        recorded_by_namespace.append((namespace, recorded))
+        files = [(path, member_name(t)) for t, path in namespace.get_nested_types()]
+        if merge:
+            conflict, recorded = _check_existing_namespace_file(namespace, output_path, (name for _, name in files))
+            if conflict is not None:
+                conflicts.append(conflict)
+            recorded_by_namespace.append((namespace, recorded))
+            if recorded:
+                for name, _, relative in naming_entries(recorded, language):
+                    files.append((namespace.base_output_path / relative, name))
+
+        if generate_namespace_types:
+            files.append((output_path, "namespace " + dsdl_namespace_name(namespace)))
+        for path, names in _shared_paths(files).items():
+            conflicts.append(
+                NamespaceConflict(
+                    output_path if merge else path, NamespaceConflictKind.CASE_COLLISION, " and ".join(names)
+                )
+            )
 
     blocking = [c for c in conflicts if not (force and c.kind.can_be_forced)]
     if blocking:
@@ -377,23 +383,9 @@ def _check_existing_namespace_file(
     return None, [NamespaceMemberRef(name) for name in sorted(manifest.members - set(run_member_names))]
 
 
-def _namespaces_sharing_a_file(index: Any) -> Dict[Path, List[str]]:
-    """
-    Namespaces of this run whose namespace files are the same file when compared ignoring case: their names differ
-    only in letter case, or they strop to the same directory. Keyed by the first one's namespace file.
-    """
+def _shared_paths(outputs: Iterable[Tuple[Path, str]]) -> Dict[Path, List[str]]:
+    """Group DSDL names by output path ignoring case, keeping the first spelling of each shared path."""
     by_folded_path: Dict[str, List[Tuple[Path, str]]] = {}
-    for namespace, output_path in index.get_all_namespaces():
-        by_folded_path.setdefault(str(output_path).casefold(), []).append((output_path, dsdl_namespace_name(namespace)))
+    for path, name in outputs:
+        by_folded_path.setdefault(str(path).casefold(), []).append((path, name))
     return {group[0][0]: sorted(name for _, name in group) for group in by_folded_path.values() if len(group) > 1}
-
-
-def _case_collision(members: List[Any], language: Language) -> str:
-    """
-    A description of members whose files differ only in letter case, or an empty string.
-    """
-    by_folded_path: Dict[str, List[str]] = {}
-    for name, _, path in naming_entries(members, language):
-        by_folded_path.setdefault(path.casefold(), []).append(name)
-    groups = [sorted(names) for names in by_folded_path.values() if len(names) > 1]
-    return "; ".join(" and ".join(group) for group in sorted(groups))

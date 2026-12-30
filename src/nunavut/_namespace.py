@@ -928,7 +928,7 @@ class Namespace(pydsdl.Any):  # pylint: disable=too-many-public-methods
     def set_recorded_members(self, recorded_members: List[Any]) -> None:
         """
         Sets the members recorded in this namespace's existing namespace file that this run doesn't generate. Used
-        when merging namespace files; see :func:`nunavut._namespace_manifest.merge_namespace_files`.
+        when merging namespace files; see :func:`nunavut._namespace_manifest.prepare_output_paths`.
         """
         self._recorded_members = list(recorded_members)
 
