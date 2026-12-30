@@ -379,10 +379,9 @@ def test_list_config_w_scsv(gen_paths: Any, run_nnvg_main: Callable, list_format
         f"{(gen_paths.dsdl_dir / Path('uavcan')).as_posix()}:{Path('test', 'TestType.0.8.dsdl').as_posix()}",
     ]
 
-    with pytest.raises(
-        AssertionError, match=rf".*--list-format {list_format} is not supported for --list-configuration.*"
-    ):
-        assert 0 == run_nnvg_main(gen_paths, nnvg_args, raise_argument_error=True)
+    result = run_nnvg_main(gen_paths, nnvg_args)
+    assert result.returncode == 2
+    assert f"--list-format {list_format} is not supported for --list-configuration" in result.stderr.decode("utf-8")
 
 
 @pytest.mark.parametrize("json_format", ["json", "json-pretty"])
